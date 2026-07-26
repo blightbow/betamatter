@@ -87,14 +87,25 @@ class TipLedger:
         """
         try:
             fields = {fn for _, fn, _, _ in Formatter().parse(template) if fn}
-            if fields and self.resolver is None:
-                return None
             mapping: dict[str, str] = {}
-            for field in fields:
-                value = self.resolver(field)  # type: ignore[misc]
-                if value is None:
+            # Bind the resolver to a local before the None check.  Guarding
+            # on `self.resolver` instead would leave the attribute
+            # Optional-typed at the call site below (a type checker cannot
+            # assume an attribute is stable across a loop), and the nesting
+            # is what makes "placeholders require a resolver" structural
+            # rather than a narrowing the checker has to be told to trust.
+            if fields:
+                resolver = self.resolver
+                if resolver is None:
                     return None
-                mapping[field] = value
+                for field in fields:
+                    value = resolver(field)
+                    if value is None:
+                        return None
+                    mapping[field] = value
+            # Placeholder-free templates still route through format() so
+            # `{{`/`}}` escapes are unescaped exactly as they are in the
+            # resolved path.
             return template.format(**mapping)
         except (AssertionError, KeyError, ValueError):
             return None
