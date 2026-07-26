@@ -1,0 +1,31 @@
+version = 1
+
+[[bindings]]
+doc = "docs/standard.md"
+target = "src/betamatter/_builder.py#build_frontmatter"
+sig = "0d6d6629efd956f5"
+
+[[bindings]]
+doc = "docs/standard.md"
+target = "src/betamatter/_entries.py#FMEntries"
+sig = "48d3f2d53bac6430"
+
+[[bindings]]
+doc = "docs/standard.md"
+target = "src/betamatter/_entries.py#append_frontmatter_entry"
+sig = "683fef5e9f3d46f4"
+
+[[bindings]]
+doc = "docs/standard.md"
+target = "src/betamatter/_fence.py#fence_content"
+sig = "05ef570a57dd912e"
+
+[[bindings]]
+doc = "docs/standard.md"
+target = "src/betamatter/_fence.py#sanitize_label"
+sig = "9a859d148373b0c9"
+
+[[bindings]]
+doc = "docs/standard.md"
+target = "src/betamatter/_tips.py#TipLedger"
+sig = "b880b5dda431337a"

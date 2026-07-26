@@ -137,13 +137,26 @@ Trigger IDs may be process-scoped or scoped to a resource
 - **One builder.** The library's frontmatter builder is the sole mechanism
   producing `---` blocks; consumers never hand-assemble YAML.
 - **Formatters produce body content only**; the caller prepends frontmatter.
-- **Protected multi-contributor keys** (`hint`, `warning`, `note`,
-  `see_also`, `alert`) are written via append, never assignment — multiple
-  subsystems contribute to one response, and direct assignment silently
-  drops prior contributors. The entries container raises on direct
-  assignment to a protected key; append promotes scalar → list on the second
-  write; `None`/falsy contributions are dropped silently so conditional
+<!-- [[[cog
+import sys; sys.path.insert(0, "scripts")
+from cog_helpers import protected_keys_count_word, protected_keys_inline
+cog.out(f"""- **Protected multi-contributor keys** ({protected_keys_inline()}
+  — {protected_keys_count_word().lower()} in total) are written via append, never
+  assignment — multiple subsystems contribute to one response, and direct
+  assignment silently drops prior contributors. The entries container raises on
+  direct assignment to a protected key; append promotes scalar → list on the
+  second write; `None`/falsy contributions are dropped silently so conditional
   callers need no preflight.
+""")
+]]] -->
+- **Protected multi-contributor keys** (`hint`, `warning`, `note`, `see_also`, and `alert`
+  — five in total) are written via append, never
+  assignment — multiple subsystems contribute to one response, and direct
+  assignment silently drops prior contributors. The entries container raises on
+  direct assignment to a protected key; append promotes scalar → list on the
+  second write; `None`/falsy contributions are dropped silently so conditional
+  callers need no preflight.
+<!-- [[[end]]] -->
 - **`None` values are skipped** by the builder, so conditional fields pass
   through cleanly.
 - **Lists render adaptively**: single-item lists as scalars, multi-item as
