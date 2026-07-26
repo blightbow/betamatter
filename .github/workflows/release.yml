@@ -1,0 +1,173 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write    # gh release create
+  id-token: write    # PyPI trusted publisher OIDC
+
+# One release run per tag. A tag delivered as two push events (GitHub
+# double-dispatch, or a manual re-push) would otherwise spawn racing
+# runs that collide on the PyPI upload and `gh release create`.
+# cancel-in-progress is false: never interrupt an in-flight release —
+# a late duplicate queues and then fails fast on the duplicate upload
+# rather than risking a half-published release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # MUST match the environment configured on the PyPI trusted publisher for
+    # this project. A mismatch (or an environment set on only one side) fails
+    # the OIDC exchange with an opaque "not a valid publisher" error rather
+    # than a clear message. Verify at:
+    # https://pypi.org/manage/project/betamatter/settings/publishing/
+    environment: release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # git-cliff walks the full commit history and tag graph to
+          # assemble release notes; checkout's default depth-1 shallow
+          # fetch starves it. 0 = full history plus all tags.
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Derive version from tag
+        id: version
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          # A clean vX.Y.Z tag is a final release; anything else (rc0,
+          # a1, b2, ...) is a pre-release and must not be published as
+          # GitHub's "Latest". PEP 440 RC tags carry no `-`, so a
+          # SemVer-style dash check would miss them.
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify tag matches pyproject
+        # pyproject.toml:project.version is the single source of truth here
+        # (unlike parkour-mcp there is no manifest.json / server.json to fan
+        # the value out to, so no sync script). Drift means the tag was cut
+        # by hand instead of through `/release` + `just tag`.
+        run: |
+          pkg=$(uv run python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          if [ "${{ steps.version.outputs.version }}" != "$pkg" ]; then
+            echo "::error::Tag ${{ steps.version.outputs.tag }} does not match pyproject.toml version $pkg"
+            exit 1
+          fi
+
+      - name: Run tests
+        # Carries ruff lint and ty type-check items via addopts in
+        # pyproject.toml, so this one step is the full quality gate.
+        run: uv run pytest
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        # Uses OIDC trusted publisher, no token needed.
+        # Configure at: https://pypi.org/manage/account/publishing/
+
+      - name: Install git-cliff
+        uses: taiki-e/install-action@git-cliff
+
+      - name: Assemble release notes
+        # CHANGELOG.md wins when it carries a section for this exact
+        # version; git-cliff fills in when it does not.
+        #
+        # CHANGELOG-first is not a workaround, it is the correct
+        # precedence. For a final release, `/release` step 3 already wrote
+        # git-cliff's output INTO CHANGELOG.md, and step 4 explicitly
+        # invites the author to tighten the wording before committing. So
+        # the two sources agree except where a human deliberately improved
+        # one of them — and running git-cliff again here would silently
+        # discard exactly those edits. Reading CHANGELOG.md makes the file
+        # in the repo and the GitHub Release body incapable of disagreeing.
+        #
+        # It also removes a trap: a release whose commit range holds only
+        # skipped types (chore/build/ci/release) — notably v0.1.0, whose
+        # history is a single squashed "Initial commit" plus release
+        # scaffolding — produces no git-cliff bullets at all.
+        #
+        # RCs take the git-cliff branch by construction: CHANGELOG.md
+        # tracks final releases only, so the lookup finds no `## [X.Y.ZrcN]`
+        # section and falls through.
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          tag="${{ steps.version.outputs.tag }}"
+
+          # Content = anything that is not a blank line or a `## [version]`
+          # section header. git-cliff emits that header even when every
+          # commit in range was filtered out (22 bytes of bare header on
+          # this repo's v0.1.0 range), so a size check would read as
+          # "notes exist" and publish an empty release body.
+          has_content() {
+            grep -vE '^[[:space:]]*$|^## \[' "$1" | grep -q '[^[:space:]]'
+          }
+
+          awk -v v="## [$version]" '
+            index($0, v) == 1 { found = 1; next }
+            found && /^## \[/  { exit }
+            found              { print }
+          ' CHANGELOG.md > release-notes.md
+
+          if has_content release-notes.md; then
+            echo "::notice::Release notes sourced from CHANGELOG.md section ## [$version]"
+          else
+            echo "::notice::No CHANGELOG.md section for $version; assembling from commits"
+            # The range is anchored to the last FINAL tag, not --current /
+            # --latest: those cut at the adjacent git tag, so a release
+            # published after intervening rcN pre-release tags would report
+            # only the rc-period commits. Selecting the most recent vX.Y.Z
+            # ancestor makes an RC report the whole body of work since the
+            # previous final release.
+            last_final=$(git tag --list 'v*' --merged "$tag" --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vFx "$tag" | head -1 || true)
+            # On the very first release there is no prior final tag, and an
+            # empty $last_final would produce the malformed range "..$tag".
+            # Fall back to the whole history in that case.
+            #
+            # --tag "$tag" is REQUIRED, not cosmetic: pyproject's
+            # `ignore_tags` folds intermediate rcN tags so they don't open
+            # their own `## [rcN]` section inside this range. But a folded
+            # current tag would otherwise render as `## [unreleased]`, so
+            # --tag names the single section explicitly. --strip all drops
+            # the header/footer so the output feeds `--notes-file`.
+            if [ -n "$last_final" ]; then
+              git cliff --tag "$tag" "${last_final}..${tag}" --strip all -o release-notes.md
+            else
+              git cliff --tag "$tag" --strip all -o release-notes.md
+            fi
+          fi
+
+          if ! has_content release-notes.md; then
+            echo "::error::No release notes for $tag. A release needs either a '## [$version]' section in CHANGELOG.md or Conventional Commits in range that match a commit_parsers rule."
+            exit 1
+          fi
+          cat release-notes.md
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" \
+            --title "${{ steps.version.outputs.tag }}" \
+            --notes-file release-notes.md \
+            ${{ steps.version.outputs.prerelease == 'true' && '--prerelease' || '' }}
