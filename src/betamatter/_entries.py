@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import UserDict
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Self
 
 from ._tips import TipLedger, default_ledger
 
@@ -186,7 +186,7 @@ class FMEntries(UserDict):
                 _merge(other)
         _merge(kwargs.items())
 
-    def __ior__(self, other: Any) -> "FMEntries":
+    def __ior__(self, other: Any) -> Self:
         """Route ``|=`` through ``update`` so protected keys compose.
 
         ``UserDict.__ior__`` in stdlib delegates to ``self.data |=
