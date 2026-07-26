@@ -16,15 +16,216 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.urls]
+Homepage = "https://github.com/blightbow/betamatter"
+Repository = "https://github.com/blightbow/betamatter"
+Issues = "https://github.com/blightbow/betamatter/issues"
+
 [build-system]
 requires = ["uv_build>=0.11.27,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "--strict-markers"
+# Opt-in collection: explicitly list the directories pytest should walk,
+# rather than excluding exploratory/build dirs one at a time. pytest-ruff
+# and pytest-ty hook `pytest_collect_file` and emit a lint / type-check
+# item for every `.py` file pytest walks during collection, so putting
+# `src/` and `scripts/` in testpaths keeps the library and the cog helpers
+# under both tools' watch alongside the test suite itself. Directories not
+# listed here (`build/`, `.venv/`, `dist/`, etc.) are excluded by
+# construction without depending on pytest's internal default
+# `norecursedirs` list.
+testpaths = ["src", "tests", "scripts"]
+addopts = "--strict-markers --ruff --ty"
+
+[tool.ruff.lint]
+# Lint selection targets anti-patterns worth a second look when pytest-ruff
+# rejects a change. Cosmetic groups (C4, RET, SIM, UP) are meant to be
+# auto-applied; the others gate at review. Kept in sync with parkour-mcp,
+# the reference consumer, so code moving between the two repos does not
+# trip a different rule set on arrival.
+#
+# Some groups are intentionally absent:
+#   TC  moves imports into `if TYPE_CHECKING:`; this package's public
+#       surface is annotated at runtime and consumers subclass it, so
+#       deferred imports would degrade introspection for no gain.
+#   TID only flags parent-relative imports; this package uses sibling
+#       imports (`from ._x`), which TID252 permits, so it would find nothing.
+#   ANN is unselected, so ANN401 needs no entry below.
+extend-select = [
+    "BLE",      # blind-except: catching Exception naked
+    "TRY",      # tryceratops: error-handling anti-patterns
+    "PLC0415",  # import-outside-top-level: lazy imports masking cycles/deps
+    "C4",       # comprehensions
+    "FBT",      # boolean traps
+    "RET",      # return practices
+    "SIM",      # simplifications
+    "UP",       # pyupgrade
+    "T20",      # print/pprint
+    "G",        # logging format
+    "LOG",      # logging misuse
+    "PLR",      # pylint refactor/complexity
+    "S",        # bandit security
+]
+ignore = [
+    "FBT001",   # boolean positional hint — kept for parity with parkour
+    "FBT002",   # boolean positional default — same
+    "PLR0913",  # too-many-arguments — builder arity is caller-driven
+    "PLR2004",  # magic value — formatting constants are domain constants
+    "S101",     # assert — invariants in source, and the idiom in tests
+    "TRY003",   # long exception messages — the guard messages teach the
+                # caller the sanctioned write path, so they are long on purpose
+    # Exception handling: a broad `except` may catch widely but must not swallow
+    # silently. S110 (try-except-pass) and SIM105 flag silent swallows; record a
+    # best-effort fall-through at debug level rather than a bare `pass`.
+    # BLE001 is unused: it accepts only re-raise or error-level logging, but the
+    # right level for an expected fall-through is debug, and logging those at
+    # error would bury genuine errors in noise.
+    "BLE001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use asserts (S101), fixture credentials (S105/S106), unused fixture
+# arguments (ARG), and lazy imports inside test bodies (PLC0415). A security
+# finding inside a test is fixed or noqa'd on its line, not waived here, so
+# new tests stay covered.
+"tests/**/*.py" = ["S101", "S105", "S106", "ARG", "PLC0415"]
+# Doc-generation and build helpers print by design (T201) and may import
+# build-only dependencies lazily (PLC0415). Security and quality findings
+# are fixed on the line, not waived here.
+"scripts/**/*.py" = ["T201", "PLC0415"]
 
 [dependency-groups]
 dev = [
+    "cogapp>=3.6.0",
+    "commitizen>=4.10",
     "pytest>=9.0",
+    "pytest-ruff>=0.5",
+    "pytest-ty>=0.2.1",
 ]
+
+# ---------------------------------------------------------------------------
+# Release tooling.
+#
+# git-cliff owns CHANGELOG.md. It parses Conventional Commits from git
+# history and extracts `Why:` trailers into user-facing narrative. No
+# news fragments: commits carry their own release-note content via the
+# `Why:` trailer discipline (see CLAUDE.md).
+#
+# commitizen owns version determination. `cz bump` reads
+# `project.version` (pep621 provider), computes the next PEP 440 version
+# (pep440 scheme; critical for PyPI compatibility on both finals and
+# RCs), and writes it back. The release slash command chains:
+#   cz bump --version-files-only (stage pyproject bump)
+#   -> git cliff --tag v$NEW --unreleased --prepend CHANGELOG.md
+#   -> git commit + just tag (test gate + annotated tag at HEAD).
+# PyPI upload and GitHub Release creation stay in CI on tag push.
+#
+# The configuration below is deliberately identical to parkour-mcp's
+# apart from the changelog header and `major_version_zero`. Two repos
+# releasing on the same discipline should not diverge on the mechanics.
+# ---------------------------------------------------------------------------
+
+[tool.git-cliff.changelog]
+header = """
+# Changelog
+
+All notable changes to betamatter will be documented in this file.
+
+Format: https://keepachangelog.com/en/1.1.0/
+Versioning: https://semver.org/spec/v2.0.0.html
+
+"""
+body = """
+## [{% if version %}{{ version | trim_start_matches(pat="v") }}{% else %}unreleased{% endif %}]{% if timestamp %} {{ timestamp | date(format="%Y-%m-%d") }}{% endif %}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits -%}
+{%- set why = commit.footers | filter(attribute="token", value="Why") | first -%}
+{%- if why -%}
+{%- set flat = why.value | replace(from="\n", to=" ") | replace(from="  ", to=" ") | replace(from="  ", to=" ") | trim -%}
+- {{ flat }}
+{% else -%}
+- {{ commit.message | upper_first | trim }}
+{% endif -%}
+{% endfor %}
+{% endfor %}
+"""
+trim = true
+
+[tool.git-cliff.git]
+# The HTML comment prefix on each `group` value is a documented workaround
+# for git-cliff's default alphabetical group ordering (it does not honor
+# the order commit_parsers are declared in). The `striptags | trim` filter
+# in the body template strips the prefix before rendering. Without this,
+# "Documentation" would appear above "Fixed" in every release.
+commit_parsers = [
+  # Security scope convention: any commit with `(security)` scope routes
+  # to the Security section regardless of type. This matters because
+  # Conventional Commits has no `security` type; we need to piggyback on
+  # existing types. Matches feat(security), fix(security), test(security),
+  # chore(security). Anchored to the commit header (`^<type>(security)`)
+  # so an incidental `(security)` mention in a commit body does not
+  # falsely route the commit to the Security section.
+  #
+  # MUST stay first: git-cliff applies commit_parsers first-match-wins.
+  # Below `^feat` / `^fix` this rule would never be reached, and
+  # feat(security) / fix(security) commits would leak into Added / Fixed.
+  { message = "^[a-z]+\\(security\\)", group = "<!-- 3 -->Security" },
+  # Merge commits carry no conventional type ("Merge branch ..."). With
+  # `filter_unconventional = false` (below) they no longer raise a parse
+  # error, but they would then surface a *grouping* error instead since they
+  # match no group. This rule skips them so neither warning fires. Both
+  # settings are required: remove either and the warning returns (as a parse
+  # error without `filter_unconventional = false`, as a grouping error
+  # without this rule).
+  { message = "^Merge ", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Added" },
+  { message = "^refactor", group = "<!-- 1 -->Changed" },
+  { message = "^perf", group = "<!-- 1 -->Changed" },
+  { message = "^fix", group = "<!-- 2 -->Fixed" },
+  { message = "^docs", group = "<!-- 4 -->Documentation" },
+  { message = "^test", group = "<!-- 5 -->Miscellaneous" },
+  { message = "^chore", skip = true },
+  { message = "^build", skip = true },
+  { message = "^ci", skip = true },
+  { message = "^style", skip = true },
+  { message = "^release", skip = true },
+]
+filter_commits = true
+# Fold PEP 440 pre-release tags (rcN, aN, bN) into the next release rather
+# than letting them open their own changelog section. Without this, a range
+# anchored to the last final tag (e.g. v0.1.0..v0.2.0rc1) spans the
+# intermediate v0.2.0rc0 tag, and git-cliff emits a separate `## [0.2.0rc0]`
+# section, so a later RC's (or the final's) notes replay the earlier RC's
+# entries header and all. Folding requires the consumer to name the current
+# section explicitly with `--tag` (an ignored tag yields `## [unreleased]`
+# otherwise); both the CI release-notes step and the local /release flow do.
+ignore_tags = "(a|b|rc)[0-9]+$"
+# Treat non-conventional commits (merges, the rare "wip"/"fixup") as ordinary
+# commits rather than parse errors, silencing git-cliff's "skipped due to
+# parse error(s)" warning. They still produce no changelog output: the
+# `^Merge ` parser above skips merges, and `filter_commits = true` drops any
+# remaining commit that matches no group.
+filter_unconventional = false
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+# pep621 provider reads `project.version` from pyproject.toml, which is the
+# single source of truth here — unlike parkour-mcp there is no manifest.json
+# or server.json to fan the value out to, so no sync script.
+version_provider = "pep621"
+# pep440 scheme is the reason we chose commitizen over python-semantic-
+# release: it emits PEP 440 versions (including correct RC form like
+# `0.2.0rc1`) instead of SemVer-with-dashes that would break `uv build`.
+version_scheme = "pep440"
+tag_format = "v$version"
+bump_message = "release: v$new_version"
+# git-cliff owns CHANGELOG.md. commitizen's own changelog generator
+# would produce a conflicting format, so keep it off.
+update_changelog_on_bump = false
+# Unlike parkour-mcp (which is post-1.0), betamatter starts at 0.1.0 and the
+# API is still settling. `true` keeps 0.x semantics: a `feat:` bumps the
+# minor, a breaking change bumps the minor rather than forcing 1.0.0. Flip to
+# false when the surface is committed to and 1.0.0 is intended.
+major_version_zero = true
